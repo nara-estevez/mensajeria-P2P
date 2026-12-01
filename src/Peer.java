@@ -6,6 +6,7 @@ import java.util.function.BiConsumer;
 public class Peer extends UnicastRemoteObject implements IPeer {
     private BiConsumer<String, String> messageHandler;
     private Runnable friendRequestsHandler;
+    private BiConsumer<String, Boolean> friendNotificationHandler;
 
     public Peer() throws RemoteException {
     }
@@ -16,6 +17,10 @@ public class Peer extends UnicastRemoteObject implements IPeer {
 
     void setFriendRequestsHandler(Runnable friendRequestsHandler) {
         this.friendRequestsHandler = friendRequestsHandler;
+    }
+
+    void setFriendNotificationHandler(BiConsumer<String, Boolean> friendNotificationHandler) {
+        this.friendNotificationHandler = friendNotificationHandler;
     }
 
     @Override
@@ -39,5 +44,12 @@ public class Peer extends UnicastRemoteObject implements IPeer {
         });
     }
 
-
+    @Override
+    public void friendNotification(String friend, boolean online) throws RemoteException {
+        SwingUtilities.invokeLater(() -> {
+            if (friendNotificationHandler != null) {
+                friendNotificationHandler.accept(friend, online);
+            }
+        });
+    }
 }

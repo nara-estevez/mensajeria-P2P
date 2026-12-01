@@ -3,18 +3,25 @@ import java.awt.BorderLayout;
 import java.awt.GridLayout;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
-import java.rmi.NotBoundException;
 import java.rmi.RemoteException;
 import java.rmi.registry.LocateRegistry;
 import java.rmi.registry.Registry;
 import java.rmi.server.UnicastRemoteObject;
+import java.sql.SQLException;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public class Client {
+    private static final ExecutorService messageTasks = Executors.newSingleThreadExecutor(task -> {
+        Thread worker = new Thread(task, "pending-messages");
+        worker.setDaemon(true);
+        return worker;
+    });
     private static IRemoteServer server;
     private static String username;
     private static Registry registry;
@@ -113,12 +120,21 @@ public class Client {
         JFrame ventana = new JFrame("Cliente - " + username);
         JLabel status = new JLabel("");
 
+        // llamada RMI notifica y intenta reenviar mensajes pendientes
+        PendingMessages pending = new PendingMessages(username, registry);
+        clientStub.setFriendNotificationHandler((friend, online) -> {
+            status.setText(friend + (online ? " se ha conectado." : " se ha desconectado."));
+            if (online) {
+                messageTasks.execute(() -> retryPending(pending, friend, status));
+            }
+        });
+
         DefaultListModel<String> friends = new DefaultListModel<>();
         List<String> friendsList = server.getFriends(username);
         for (String friend : friendsList) friends.addElement(friend);
 
         JTabbedPane tabs = new JTabbedPane();
-        tabs.addTab("Chat", crearPanelChat(friends, status));
+        tabs.addTab("Chat", crearPanelChat(friends, status, pending));
         tabs.addTab("Amigos", crearPanelAmigos(friends, status));
 
         status.setBorder(BorderFactory.createEmptyBorder(5, 10, 5, 10));
@@ -139,9 +155,19 @@ public class Client {
         ventana.pack();
         ventana.setLocationRelativeTo(null);
         ventana.setVisible(true);
+        messageTasks.execute(() -> retryPending(pending, null, status));
     }
 
-    private static JPanel crearPanelChat(DefaultListModel<String> friends, JLabel status) {
+    private static void retryPending(PendingMessages pending, String recipient, JLabel status) {
+        try {
+            pending.retry(recipient);
+        } catch (SQLException e) {
+            SwingUtilities.invokeLater(() ->
+                    status.setText("No se pudieron reenviar los mensajes pendientes."));
+        }
+    }
+
+    private static JPanel crearPanelChat(DefaultListModel<String> friends, JLabel status, PendingMessages pending) {
         JTextArea messages = new JTextArea(18, 45);
         messages.setEditable(false);
         messages.setLineWrap(true);
@@ -177,23 +203,41 @@ public class Client {
                 status.setText(recipient == null ? "Selecciona un amigo." : "Escribe un mensaje.");
                 return;
             }
-            try {
-                IPeer recipientStub = (IPeer) registry.lookup(recipient);
-                recipientStub.send(username, text);
-            } catch (NotBoundException e) {
-                // TODO MENSAJES PENDIENTES
-                status.setText(recipient + " no está online.");
-                return;
-            } catch (RemoteException e) {
-                status.setText("No se pudo enviar el mensaje a " + recipient + ".");
-                return;
-            }
+            send.setEnabled(false);
+            message.setEnabled(false);
+            messageTasks.execute(() -> {
+                try {
+                    pending.enqueue(recipient, text);
+                } catch (SQLException e) {
+                    SwingUtilities.invokeLater(() -> {
+                        send.setEnabled(true);
+                        message.setEnabled(true);
+                        status.setText("No se pudo guardar el mensaje.");
+                    });
+                    return;
+                }
 
-            String history = conversations.merge(recipient, "Tú: " + text + "\n", String::concat);
-            messages.setText(history);
-            messages.setCaretPosition(messages.getDocument().getLength());
-            message.setText("");
-            status.setText("Mensaje enviado");
+                String result = "Mensaje guardado para reenviar.";
+                try {
+                    if (pending.retry(recipient)) {
+                        result = "Mensaje enviado";
+                    }
+                } catch (SQLException e) {
+                    System.err.println("No se pudo reenviar el mensaje: " + e);
+                }
+                String deliveryStatus = result;
+                SwingUtilities.invokeLater(() -> {
+                    String history = conversations.merge(recipient, "Tú: " + text + "\n", String::concat);
+                    if (recipient.equals(contacts.getSelectedValue())) {
+                        messages.setText(history);
+                        messages.setCaretPosition(messages.getDocument().getLength());
+                    }
+                    message.setText("");
+                    message.setEnabled(true);
+                    send.setEnabled(true);
+                    status.setText(deliveryStatus);
+                });
+            });
         });
         JPanel composer = new JPanel(new BorderLayout(8, 0));
         composer.add(message, BorderLayout.CENTER);

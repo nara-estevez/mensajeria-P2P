@@ -21,8 +21,6 @@ public class RemoteServer extends UnicastRemoteObject implements IRemoteServer {
 
     @Override
     public boolean login(String username, String password, IPeer stub) throws RemoteException {
-        // TODO login notifica a amigos
-
         if (username == null || password == null || stub == null) {
             return false;
         }
@@ -44,20 +42,38 @@ public class RemoteServer extends UnicastRemoteObject implements IRemoteServer {
         // usuario autenticado: publicamos su stub en registry
         try {
             LocateRegistry.getRegistry(1099).rebind(username, stub);
-            return true;
         } catch (RemoteException e) {
             return false;
         }
+        notifyFriendsOfPresence(username, true);
+        return true;
     }
 
     @Override
     public void logout(String username) throws Exception {
 
-        // TODO logout notifica a amigos
+        LocateRegistry.getRegistry(1099).unbind(username);
+        notifyFriendsOfPresence(username, false);
+    }
+
+    private void notifyFriendsOfPresence(String username, boolean online) {
+        List<String> friends;
+        Registry registry;
         try {
-            LocateRegistry.getRegistry(1099).unbind(username);
-        } catch (Exception e) {
-            throw new Exception();
+            friends = getFriends(username);
+            registry = LocateRegistry.getRegistry(1099);
+        } catch (RemoteException e) {
+            System.err.println("No se pudo notificar el estado de " + username + ": " + e);
+            return;
+        }
+        for (String friend : friends) {
+            try {
+                if (registry.lookup(friend) instanceof IPeer peer) {
+                    peer.friendNotification(username, online);
+                }
+            } catch (NotBoundException | RemoteException e) {
+                // Un amigo desconectado no impide avisar a los demás.
+            }
         }
     }
 
@@ -123,7 +139,7 @@ public class RemoteServer extends UnicastRemoteObject implements IRemoteServer {
         List<String> senders = new ArrayList<>();
         try (Connection connection = DriverManager.getConnection(DATABASE_URL);
              PreparedStatement statement = connection.prepareStatement(
-                     "SELECT sender FROM \"friend-requests\" WHERE recipient = ?")) {
+                     "SELECT sender FROM friend_requests WHERE recipient = ?")) {
             statement.setString(1, username);
             try (ResultSet result = statement.executeQuery()) {
                 while (result.next()) {
@@ -142,7 +158,7 @@ public class RemoteServer extends UnicastRemoteObject implements IRemoteServer {
         List<String> recipients = new ArrayList<>();
         try (Connection connection = DriverManager.getConnection(DATABASE_URL);
              PreparedStatement statement = connection.prepareStatement(
-                     "SELECT recipient FROM \"friend-requests\" WHERE sender = ?")) {
+                     "SELECT recipient FROM friend_requests WHERE sender = ?")) {
             statement.setString(1, username);
             try (ResultSet result = statement.executeQuery()) {
                 while (result.next()) {
@@ -160,7 +176,7 @@ public class RemoteServer extends UnicastRemoteObject implements IRemoteServer {
         try (Connection connection = DriverManager.getConnection(DATABASE_URL);
              Statement settings = connection.createStatement();
              PreparedStatement insert = connection.prepareStatement(
-                     "INSERT INTO \"friend-requests\" (sender, recipient) VALUES (?, ?)")) {
+                     "INSERT INTO friend_requests (sender, recipient) VALUES (?, ?)")) {
             settings.execute("PRAGMA foreign_keys = ON");
             insert.setString(1, sender);
             insert.setString(2, recipient);
@@ -178,7 +194,7 @@ public class RemoteServer extends UnicastRemoteObject implements IRemoteServer {
             settings.execute("PRAGMA foreign_keys = ON");
             connection.setAutoCommit(false);
             try (PreparedStatement delete = connection.prepareStatement(
-                    "DELETE FROM \"friend-requests\" WHERE sender = ? AND recipient = ?")) {
+                    "DELETE FROM friend_requests WHERE sender = ? AND recipient = ?")) {
                 delete.setString(1, sender);
                 delete.setString(2, recipient);
                 if (delete.executeUpdate() == 0) {

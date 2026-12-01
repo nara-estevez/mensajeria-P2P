@@ -28,7 +28,7 @@ public class Server {
                     )
                     """);
             statement.execute("""
-                    CREATE TABLE IF NOT EXISTS "friend-requests" (
+                    CREATE TABLE IF NOT EXISTS "friend_requests" (
                         sender TEXT NOT NULL REFERENCES users(username) ON DELETE CASCADE,
                         recipient TEXT NOT NULL REFERENCES users(username) ON DELETE CASCADE,
                         PRIMARY KEY (sender, recipient),
