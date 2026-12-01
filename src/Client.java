@@ -1,11 +1,24 @@
 import javax.swing.*;
 import java.awt.BorderLayout;
 import java.awt.GridLayout;
+import java.awt.event.WindowAdapter;
+import java.awt.event.WindowEvent;
+import java.rmi.NotBoundException;
+import java.rmi.RemoteException;
 import java.rmi.registry.LocateRegistry;
 import java.rmi.registry.Registry;
+import java.rmi.server.UnicastRemoteObject;
 import java.util.Arrays;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 
 public class Client {
+    private static IRemoteServer server;
+    private static String username;
+    private static Registry registry;
+    private static Peer clientStub;
+
     public static void main(String[] args) {
         SwingUtilities.invokeLater(Client::abrirSesion);
     }
@@ -71,22 +84,209 @@ public class Client {
         ventana.setVisible(true);
     }
 
-    private static void conectarServidor(String username, JPasswordField password, JLabel status, boolean registering) throws Exception {
+    private static void conectarServidor(String name, JPasswordField password, JLabel status, boolean registering) throws Exception {
         char[] characters = password.getPassword();
         String secret = new String(characters);
         Arrays.fill(characters, '\0');
-        if (username.isEmpty() || secret.isEmpty()) {
+        if (name.isEmpty() || secret.isEmpty()) {
             status.setText("Introduce el usuario y la contraseña.");
             return;
         }
 
-        Registry registry = LocateRegistry.getRegistry("localhost", 1099);
-        IRemoteServer server = (IRemoteServer) registry.lookup("servidor");
-        if (registering) {
-            server.register(username, secret);
-        } else {
-            IPeer clientStub = new Peer();
-            server.login(username, secret, clientStub);
+        registry = LocateRegistry.getRegistry("localhost", 1099);
+        server = (IRemoteServer) registry.lookup("servidor");
+        clientStub = new Peer(); // stub propio del cliente
+        boolean success = registering
+                ? server.register(name, secret, clientStub)
+                : server.login(name, secret, clientStub);
+        if (!success) {
+            UnicastRemoteObject.unexportObject(clientStub, true);
+            return;
         }
+        username = name;
+        ventanaPrincipal();
+        SwingUtilities.getWindowAncestor(status).dispose();
+    }
+
+    private static void ventanaPrincipal() throws RemoteException {
+        JFrame ventana = new JFrame("Cliente");
+        JLabel status = new JLabel("");
+
+        DefaultListModel<String> friends = new DefaultListModel<>();
+        List<String> friendsList = server.getFriends(username);
+        for (String friend : friendsList) friends.addElement(friend);
+
+        JTabbedPane tabs = new JTabbedPane();
+        tabs.addTab("Chat", crearPanelChat(friends, status));
+        tabs.addTab("Amigos", crearPanelAmigos(friends, status));
+
+        status.setBorder(BorderFactory.createEmptyBorder(5, 10, 5, 10));
+        ventana.add(tabs, BorderLayout.CENTER);
+        ventana.add(status, BorderLayout.SOUTH);
+        ventana.setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
+        ventana.addWindowListener(new WindowAdapter() {
+            @Override
+            public void windowClosing(WindowEvent event) {
+                try {
+                    server.logout(username);
+                } catch (Exception e) {
+                    System.err.println("No se pudo cerrar la sesión: " + e);
+                }
+            }
+        });
+        ventana.pack();
+        ventana.setLocationRelativeTo(null);
+        ventana.setVisible(true);
+    }
+
+    private static JPanel crearPanelChat(DefaultListModel<String> friends, JLabel status) {
+        JTextArea messages = new JTextArea(18, 45);
+        messages.setEditable(false);
+        messages.setLineWrap(true);
+        messages.setWrapStyleWord(true);
+        JScrollPane conversation = new JScrollPane(messages);
+        conversation.setBorder(BorderFactory.createTitledBorder("Chat"));
+
+        JTextField message = new JTextField();
+        message.getAccessibleContext().setAccessibleName("Mensaje");
+        JList<String> contacts = new JList<>(friends);
+        Map<String, String> conversations = new HashMap<>();
+        contacts.addListSelectionListener(event -> {
+            if (!event.getValueIsAdjusting()) {
+                messages.setText(conversations.getOrDefault(contacts.getSelectedValue(), ""));
+            }
+        });
+
+        // llamada RMI se redirige a este consumidor
+        clientStub.setMessageHandler((sender, text) -> {
+            String history = conversations.merge(sender, sender + ": " + text + "\n", String::concat);
+            if (sender.equals(contacts.getSelectedValue())) {
+                messages.setText(history);
+                messages.setCaretPosition(messages.getDocument().getLength());
+            }
+            status.setText("Mensaje recibido de " + sender + ".");
+        });
+
+        JButton send = new JButton("Send");
+        send.addActionListener(event -> {
+            String recipient = contacts.getSelectedValue();
+            String text = message.getText().strip();
+            if (recipient == null || text.isEmpty()) {
+                status.setText(recipient == null ? "Selecciona un amigo." : "Escribe un mensaje.");
+                return;
+            }
+            try {
+                IPeer recipientStub = (IPeer) registry.lookup(recipient);
+                recipientStub.send(username, text);
+            } catch (NotBoundException e) {
+                // TODO MENSAJES PENDIENTES
+                status.setText(recipient + " no está online.");
+                return;
+            } catch (RemoteException e) {
+                status.setText("No se pudo enviar el mensaje a " + recipient + ".");
+                return;
+            }
+
+            String history = conversations.merge(recipient, "Tú: " + text + "\n", String::concat);
+            messages.setText(history);
+            messages.setCaretPosition(messages.getDocument().getLength());
+            message.setText("");
+            status.setText("Mensaje enviado");
+        });
+        JPanel composer = new JPanel(new BorderLayout(8, 0));
+        composer.add(message, BorderLayout.CENTER);
+        composer.add(send, BorderLayout.EAST);
+
+        JPanel chat = new JPanel(new BorderLayout(8, 8));
+        chat.setBorder(BorderFactory.createEmptyBorder(10, 10, 10, 10));
+        chat.add(conversation, BorderLayout.CENTER);
+        chat.add(crearLista(contacts, "Amigos", 18), BorderLayout.EAST);
+        chat.add(composer, BorderLayout.SOUTH);
+        return chat;
+    }
+
+    private static JPanel crearPanelAmigos(DefaultListModel<String> friends, JLabel status) throws RemoteException {
+        DefaultListModel<String> received = new DefaultListModel<>();
+        List<String> incomingFriendRequests = server.getIncomingFriendRequests(username);
+        for (String friendRequest : incomingFriendRequests) received.addElement(friendRequest);
+
+        DefaultListModel<String> sent = new DefaultListModel<>();
+        List<String> outgoingFriendRequests = server.getOutgoingFriendRequests(username);
+        for (String friendRequest : outgoingFriendRequests) sent.addElement(friendRequest);
+
+        JList<String> incomingRequests = new JList<>(received);
+
+        JButton accept = new JButton("Aceptar");
+        accept.addActionListener(event -> resolverSolicitud(incomingRequests, received, friends, status, true));
+        JButton reject = new JButton("Rechazar");
+        reject.addActionListener(event -> resolverSolicitud(incomingRequests, received, friends, status, false));
+        JPanel decisions = new JPanel(new GridLayout(1, 2, 8, 0));
+        decisions.add(accept);
+        decisions.add(reject);
+
+        JPanel incoming = new JPanel(new BorderLayout(0, 4));
+        incoming.add(crearLista(incomingRequests, "Solicitudes recibidas", 6), BorderLayout.CENTER);
+        incoming.add(decisions, BorderLayout.SOUTH);
+
+        JPanel lists = new JPanel(new GridLayout(3, 1, 0, 8));
+        lists.add(crearLista(new JList<>(friends), "Amigos actuales", 6));
+        lists.add(incoming);
+        lists.add(crearLista(new JList<>(sent), "Solicitudes enviadas", 6));
+
+        JTextField username = new JTextField();
+        JLabel usernameLabel = new JLabel("Usuario");
+        usernameLabel.setLabelFor(username);
+        JPanel request = new JPanel(new BorderLayout(8, 0));
+        request.add(usernameLabel, BorderLayout.WEST);
+        request.add(username, BorderLayout.CENTER);
+
+        JButton sendRequest = new JButton("Enviar solicitud");
+        sendRequest.addActionListener(event -> {
+            String recipient = username.getText().strip();
+            if (recipient.isEmpty()) {
+                status.setText("Escribe un nombre de usuario.");
+                return;
+            }
+            if (friends.contains(recipient) || received.contains(recipient) || sent.contains(recipient)) {
+                status.setText("Ya tienes una amistad o solicitud con " + recipient + ".");
+                return;
+            }
+
+            // TODO enviar solicitud amistad
+            sent.addElement(recipient);
+            username.setText("");
+            status.setText("Solicitud simulada para " + recipient + ".");
+        });
+        request.add(sendRequest, BorderLayout.EAST);
+
+        JPanel panel = new JPanel(new BorderLayout(0, 8));
+        panel.setBorder(BorderFactory.createEmptyBorder(10, 10, 10, 10));
+        panel.add(lists, BorderLayout.CENTER);
+        panel.add(request, BorderLayout.SOUTH);
+        return panel;
+    }
+
+    private static void resolverSolicitud(JList<String> requests, DefaultListModel<String> received,
+                                          DefaultListModel<String> friends, JLabel status, boolean accepted) {
+        int selected = requests.getSelectedIndex();
+        if (selected < 0) {
+            status.setText("Selecciona una solicitud recibida.");
+            return;
+        }
+        String sender = received.remove(selected);
+        if (accepted) {
+            friends.addElement(sender);
+        }
+        status.setText("Solicitud de " + sender + (accepted ? " aceptada." : " rechazada."));
+    }
+
+    private static JScrollPane crearLista(JList<String> list, String title, int visibleRows) {
+        list.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        list.setVisibleRowCount(visibleRows);
+        list.setPrototypeCellValue("XXXXXXXXXXXXXXXX");
+        list.getAccessibleContext().setAccessibleName(title);
+        JScrollPane scroll = new JScrollPane(list);
+        scroll.setBorder(BorderFactory.createTitledBorder(title));
+        return scroll;
     }
 }
