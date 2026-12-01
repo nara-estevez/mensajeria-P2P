@@ -9,6 +9,7 @@ import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -156,8 +157,59 @@ public class RemoteServer extends UnicastRemoteObject implements IRemoteServer {
 
     @Override
     public void sendFriendRequest(String sender, String recipient) throws RemoteException {
-        
+        try (Connection connection = DriverManager.getConnection(DATABASE_URL);
+             Statement settings = connection.createStatement();
+             PreparedStatement insert = connection.prepareStatement(
+                     "INSERT INTO \"friend-requests\" (sender, recipient) VALUES (?, ?)")) {
+            settings.execute("PRAGMA foreign_keys = ON");
+            insert.setString(1, sender);
+            insert.setString(2, recipient);
+            insert.executeUpdate();
+        } catch (SQLException e) {
+            throw new RemoteException("No se pudo enviar la solicitud de amistad.", e);
+        }
+        notifyFriendRequestChange(recipient);
     }
 
+    @Override
+    public void respondFriendRequest(String sender, String recipient, boolean accepted) throws RemoteException {
+        try (Connection connection = DriverManager.getConnection(DATABASE_URL);
+             Statement settings = connection.createStatement()) {
+            settings.execute("PRAGMA foreign_keys = ON");
+            connection.setAutoCommit(false);
+            try (PreparedStatement delete = connection.prepareStatement(
+                    "DELETE FROM \"friend-requests\" WHERE sender = ? AND recipient = ?")) {
+                delete.setString(1, sender);
+                delete.setString(2, recipient);
+                if (delete.executeUpdate() == 0) {
+                    throw new RemoteException("La solicitud de amistad ya no está pendiente.");
+                }
+            }
+            if (accepted) {
+                try (PreparedStatement insert = connection.prepareStatement("""
+                        INSERT INTO friendships (user_one, user_two)
+                        VALUES (min(?1, ?2), max(?1, ?2))
+                        ON CONFLICT (user_one, user_two) DO NOTHING
+                        """)) {
+                    insert.setString(1, sender);
+                    insert.setString(2, recipient);
+                    insert.executeUpdate();
+                }
+            }
+            connection.commit();
+        } catch (SQLException e) {
+            throw new RemoteException("No se pudo responder a la solicitud de amistad.", e);
+        }
+        notifyFriendRequestChange(sender);
+    }
 
+    private void notifyFriendRequestChange(String username) {
+        try {
+            if (LocateRegistry.getRegistry(1099).lookup(username) instanceof IPeer peer) {
+                peer.updateFriendRequests();
+            }
+        } catch (NotBoundException | RemoteException e) {
+            // usuario no esta en linea, la peticion persiste en SQL
+        }
+    }
 }

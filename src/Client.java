@@ -9,6 +9,7 @@ import java.rmi.registry.LocateRegistry;
 import java.rmi.registry.Registry;
 import java.rmi.server.UnicastRemoteObject;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -109,7 +110,7 @@ public class Client {
     }
 
     private static void ventanaPrincipal() throws RemoteException {
-        JFrame ventana = new JFrame("Cliente");
+        JFrame ventana = new JFrame("Cliente - " + username);
         JLabel status = new JLabel("");
 
         DefaultListModel<String> friends = new DefaultListModel<>();
@@ -134,6 +135,7 @@ public class Client {
                 }
             }
         });
+
         ventana.pack();
         ventana.setLocationRelativeTo(null);
         ventana.setVisible(true);
@@ -214,6 +216,21 @@ public class Client {
         List<String> outgoingFriendRequests = server.getOutgoingFriendRequests(username);
         for (String friendRequest : outgoingFriendRequests) sent.addElement(friendRequest);
 
+        // llamada RMI de actualizaciones de lista de amigos y peticiones de amistad
+        clientStub.setFriendRequestsHandler(() -> {
+            try {
+                List<String> updatedFriends = server.getFriends(username);
+                List<String> updatedIncoming = server.getIncomingFriendRequests(username);
+                List<String> updatedOutgoing = server.getOutgoingFriendRequests(username);
+                actualizarLista(friends, updatedFriends);
+                actualizarLista(received, updatedIncoming);
+                actualizarLista(sent, updatedOutgoing);
+                status.setText("Se han actualizado tus solicitudes de amistad.");
+            } catch (RemoteException e) {
+                status.setText("No se pudieron actualizar las solicitudes de amistad.");
+            }
+        });
+
         JList<String> incomingRequests = new JList<>(received);
 
         JButton accept = new JButton("Aceptar");
@@ -233,16 +250,16 @@ public class Client {
         lists.add(incoming);
         lists.add(crearLista(new JList<>(sent), "Solicitudes enviadas", 6));
 
-        JTextField username = new JTextField();
+        JTextField recipientField = new JTextField();
         JLabel usernameLabel = new JLabel("Usuario");
-        usernameLabel.setLabelFor(username);
+        usernameLabel.setLabelFor(recipientField);
         JPanel request = new JPanel(new BorderLayout(8, 0));
         request.add(usernameLabel, BorderLayout.WEST);
-        request.add(username, BorderLayout.CENTER);
+        request.add(recipientField, BorderLayout.CENTER);
 
         JButton sendRequest = new JButton("Enviar solicitud");
         sendRequest.addActionListener(event -> {
-            String recipient = username.getText().strip();
+            String recipient = recipientField.getText().strip();
             if (recipient.isEmpty()) {
                 status.setText("Escribe un nombre de usuario.");
                 return;
@@ -252,10 +269,15 @@ public class Client {
                 return;
             }
 
-            // TODO enviar solicitud amistad
+            try {
+                server.sendFriendRequest(username, recipient);
+            } catch (RemoteException e) {
+                status.setText("No se pudo enviar la solicitud a " + recipient + ".");
+                return;
+            }
             sent.addElement(recipient);
-            username.setText("");
-            status.setText("Solicitud simulada para " + recipient + ".");
+            recipientField.setText("");
+            status.setText("Solicitud enviada a " + recipient + ".");
         });
         request.add(sendRequest, BorderLayout.EAST);
 
@@ -273,11 +295,27 @@ public class Client {
             status.setText("Selecciona una solicitud recibida.");
             return;
         }
-        String sender = received.remove(selected);
-        if (accepted) {
+
+        String sender = received.getElementAt(selected);
+        try {
+            server.respondFriendRequest(sender, username, accepted);
+        } catch (RemoteException e) {
+            status.setText("No se pudo responder a la solicitud de " + sender + ".");
+            return;
+        }
+        received.remove(selected);
+
+        if (accepted && !friends.contains(sender)) {
             friends.addElement(sender);
         }
         status.setText("Solicitud de " + sender + (accepted ? " aceptada." : " rechazada."));
+    }
+
+    private static void actualizarLista(DefaultListModel<String> model, List<String> entries) {
+        if (!Collections.list(model.elements()).equals(entries)) {
+            model.clear();
+            model.addAll(entries);
+        }
     }
 
     private static JScrollPane crearLista(JList<String> list, String title, int visibleRows) {

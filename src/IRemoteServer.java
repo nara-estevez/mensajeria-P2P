@@ -10,4 +10,5 @@ public interface IRemoteServer extends Remote {
     List<String> getIncomingFriendRequests(String username) throws RemoteException;
     List<String> getOutgoingFriendRequests(String username) throws RemoteException;
     void sendFriendRequest(String sender, String recipient) throws RemoteException;
+    void respondFriendRequest(String sender, String recipient, boolean accepted) throws RemoteException;
 }
