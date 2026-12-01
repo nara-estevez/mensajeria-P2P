@@ -1,0 +1,6 @@
+import java.rmi.Remote;
+import java.rmi.RemoteException;
+
+public interface IPeer extends Remote {
+    void send(String message) throws RemoteException;
+}

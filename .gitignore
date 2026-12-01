@@ -1,0 +1,11 @@
+# User-specific stuff:
+.idea/workspace.xml
+.idea/tasks.xml
+.idea/vcs.xml
+.idea/discord.xml
+
+## Plugin-specific files:
+.idea/libraries/
+
+# IntelliJ
+/out/
